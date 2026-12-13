@@ -1,0 +1,74 @@
+[
+    {
+        "level": 1,
+        "completion_rate": 15.999999999999995,
+        "normalized_reward": 0.4696045968175477,
+        "deadlock_rate": 40.0,
+        "deadlocked_trains_rate": 30.666666666666664,
+        "agent": "Random Policy",
+        "eval_time_sec": 7.24
+    },
+    {
+        "level": 1,
+        "completion_rate": 54.66666666666666,
+        "normalized_reward": 0.8235994480632932,
+        "deadlock_rate": 48.0,
+        "deadlocked_trains_rate": 36.666666666666664,
+        "agent": "Shortest Path",
+        "eval_time_sec": 6.26
+    },
+    {
+        "level": 2,
+        "completion_rate": 8.8,
+        "normalized_reward": 0.48533120402669283,
+        "deadlock_rate": 90.0,
+        "deadlocked_trains_rate": 62.0,
+        "agent": "Random Policy",
+        "eval_time_sec": 13.24
+    },
+    {
+        "level": 2,
+        "completion_rate": 48.0,
+        "normalized_reward": 0.7772690502501695,
+        "deadlock_rate": 64.0,
+        "deadlocked_trains_rate": 37.6,
+        "agent": "Shortest Path",
+        "eval_time_sec": 12.53
+    },
+    {
+        "level": 3,
+        "completion_rate": 12.5,
+        "normalized_reward": 0.5329018648414555,
+        "deadlock_rate": 86.0,
+        "deadlocked_trains_rate": 54.0,
+        "agent": "Random Policy",
+        "eval_time_sec": 40.92
+    },
+    {
+        "level": 3,
+        "completion_rate": 38.75,
+        "normalized_reward": 0.7325505273827685,
+        "deadlock_rate": 66.0,
+        "deadlocked_trains_rate": 32.75,
+        "agent": "Shortest Path",
+        "eval_time_sec": 39.29
+    },
+    {
+        "level": 4,
+        "completion_rate": 5.4,
+        "normalized_reward": 0.45128745816212446,
+        "deadlock_rate": 100.0,
+        "deadlocked_trains_rate": 48.0,
+        "agent": "Random Policy",
+        "eval_time_sec": 69.34
+    },
+    {
+        "level": 4,
+        "completion_rate": 23.8,
+        "normalized_reward": 0.6281872072361397,
+        "deadlock_rate": 78.0,
+        "deadlocked_trains_rate": 31.6,
+        "agent": "Shortest Path",
+        "eval_time_sec": 69.65
+    }
+]
