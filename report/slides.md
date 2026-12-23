@@ -1,4 +1,5 @@
 # Prezentare – structură
+also did with claude but for all of us
 
 1. **Problema** (D): trenuri pe o rețea comună, defecțiuni, re-planificare. GIF: `shortest_nivel2_deadlock.gif`
 2. **Mediul** (A): grila, cele 5 acțiuni, cele 4 niveluri, metricile

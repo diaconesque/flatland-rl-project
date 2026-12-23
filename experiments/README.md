@@ -27,7 +27,7 @@ def load_agent(path, cfg):                  # -> agent cu act(obs, mask, eps)
 - La final de episod se apelează `logger.log_episode(...)`, cu recompensa **brută**, fără shaping.
 - Modelul se salvează în `logger.run_dir`.
 
-`stub_train.py` este un exemplu complet pentru aceste reguli.
+`stub_train.py` arată forma acestor funcții, dar alege acțiuni aleatoare și nu învață. În `train.py`, o tranziție merge de la o decizie a trenului la următoarea (`action_required`), iar recompensele dintre ele se adună.
 
 ## Comenzi
 

@@ -1,18 +1,4 @@
-# Planificarea rulărilor, 27 dec. – 1 ian.
-
-## Viteza mediului
-
-Măsurată pe un laptop cu 4 nuclee, cu agentul random, inclusiv crearea hărților, normalizarea observațiilor și masca de acțiuni. Nu include antrenarea rețelei.
-
-| Mediu | Trenuri | Pași/s |
-|---|---|---|
-| Nivel 1 cu un singur tren | 1 | 119 |
-| Nivel 1 | 3 | 94 |
-| Nivel 2 | 5 | 87 |
-| Nivel 3 | 8 | 49 |
-| Nivel 4 | 10 | 44 |
-
-## Rulările persoanei D
+## next steps for me did with claude i will delete
 
 Duratele sunt **limite inferioare**, calculate doar din viteza mediului. Durata reală se află din coloana `time_sec` din `metrics.csv`, după prima rulare cu DQN-ul real, iar tabelul se actualizează atunci.
 

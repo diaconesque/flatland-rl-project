@@ -7,17 +7,17 @@ import numpy as np
 from flatland.utils.rendertools import RenderTool
 from PIL import Image
 
-sys.path.append(str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.append(str(ROOT))
 from baselines.random_agent import random_policy
 from baselines.shortest_path_agent import ShortestPathAgent
-from envs.make_env import LEVELS
-from experiments.common import PolicyAdapter, load_train_module, run_episode
-
-ROOT = Path(__file__).resolve().parent.parent
+from envs.make_env import LEVELS, create_flatland_env
+from experiments.common import PolicyAdapter, episode_results, load_train_module
 
 
 class RandomAgent:
-    env = None
+    def __init__(self):
+        self.env = None
 
     def select_action(self, obs, info):
         return random_policy(info, self.env.get_num_agents())
@@ -28,29 +28,37 @@ def make_policy(name, model):
         return RandomAgent()
     if name == "shortest":
         return ShortestPathAgent(env=None)
-    # name == "model": config-ul rularii sta langa model
-    cfg = json.loads((Path(model).parent / "config.json").read_text(encoding="utf-8"))
-    return PolicyAdapter(load_train_module(cfg["stub"]).load_agent(model, cfg))
+    # model antrenat: config.json e in acelasi folder cu modelul
+    with open(Path(model).parent / "config.json") as f:
+        config = json.load(f)
+    module = load_train_module(config["stub"])
+    return PolicyAdapter(module.load_agent(model, config))
 
 
-def make_gif(policy, level, seed, out, size=500, frame_ms=120):
-    frames, renderer = [], None
+def make_gif(policy, level, seed, out):
+    env = create_flatland_env(seed=seed, **LEVELS[level])
+    obs, info = env.reset(regenerate_rail=True, regenerate_schedule=True)
+    policy.env = env
+    renderer = RenderTool(env, gl="PILSVG")
+    frames = []
+    done = False
 
-    def on_step(env):
-        nonlocal renderer
-        if renderer is None:
-            renderer = RenderTool(env, gl="PILSVG")
+    while not done:
+        actions = policy.select_action(obs, info)
+        obs, rewards, dones, info = env.step(actions)
+        done = dones["__all__"]
+        # salvam o imagine dupa fiecare pas
         img = renderer.render_env(show=False, show_observations=False, return_image=True)
-        img = Image.fromarray(np.asarray(img)[..., :3])
-        img.thumbnail((size, size))
+        img = Image.fromarray(img[:, :, :3])
+        img.thumbnail((500, 500))
         frames.append(img.quantize(256))
 
-    metrics = run_episode(policy, LEVELS[level], seed, on_step)
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
     # ultimul cadru sta mai mult, ca sa se vada cum s-a terminat episodul
-    durations = [frame_ms] * (len(frames) - 1) + [2000]
+    durations = [120] * len(frames)
+    durations[-1] = 2000
     frames[0].save(out, save_all=True, append_images=frames[1:], duration=durations, loop=0, optimize=True)
-    print(f"{out}: {len(frames)} cadre, sosiri {metrics['arrival_rate']:.0f}%, deadlock: {metrics['deadlock']}")
+    arrival_rate, deadlock = episode_results(env)
+    print(f"{out}: {len(frames)} cadre, sosiri {arrival_rate:.0f}%, deadlock: {deadlock}")
 
 
 if __name__ == "__main__":
@@ -61,8 +69,13 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=10000)
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
-    if args.agent == "model" and not args.model:
+
+    if args.agent == "model" and args.model is None:
         parser.error("--agent model are nevoie de --model")
-    np.random.seed(args.seed)   # random_policy foloseste generatorul global
-    out = args.out or ROOT / "report" / "figuri" / f"{args.agent}_nivel{args.level}.gif"
-    make_gif(make_policy(args.agent, args.model), args.level, args.seed, out)
+    out = args.out
+    if out is None:
+        out = ROOT / "report" / "figuri" / f"{args.agent}_nivel{args.level}.gif"
+
+    np.random.seed(args.seed)
+    policy = make_policy(args.agent, args.model)
+    make_gif(policy, args.level, args.seed, out)

@@ -1,106 +1,106 @@
 # Flatland RL: compararea unor agenți value-based și policy-based
 
-> Textele marcate **[de completat – X]** aparțin persoanei X sau depind de rezultate care nu există încă.
+>de completat --> inseamna ca trb completat de alte pers sau nu am inca datele
 
 ## 1. Introducere
 
-Proiectul compară patru agenți de reinforcement learning care conduc trenuri în mediul Flatland: DQN clasic, DQN îmbunătățit (Double, Dueling, PER, n-step), A2C și PPO. Toți folosesc o politică partajată între trenuri. Ca repere avem un agent random și euristica „cel mai scurt drum”.
+Proiectul compara patru agenti de reinforcement learning care conduc trenuri in mediul Flatland: DQN clasic, Double DQN, Dueling DQN, PER, n-step, A2C și PPO. 
 
-Întrebările la care răspunde raportul:
+Pasi in problema:
 
-1. Cât aduce fiecare extensie față de algoritmul de bază din familia ei?
-2. Cum se compară cele două familii la același buget de pași de simulare?
-3. Ce se întâmplă când crește numărul de trenuri și apar defecțiuni?
+1. Cum se imbunateste algoritmul de baza in functie de complexitatea adusa (adica DQN vs DQN imbunatatit)
+2. Care algoritm raspunde cel mai bine pt acest mediu
+3. Ce se intampla cand creste nr de trenuri si/sau de defectiuni 
 
 ## 2. Mediul Flatland
 
-### 2.1 Problema de re-planificare
+### 2.1 HOW IT WORKS
 
-Într-o rețea feroviară, mai multe trenuri împart aceeași infrastructură și fiecare are o destinație și un orar. Planul inițial este valabil doar cât timp totul merge conform orarului. Când un tren se defectează, el blochează linia, iar trenurile din spate și cele care vin din sens opus trebuie să primească alte rute sau alte momente de plecare. Aceasta este problema de re-planificare a vehiculelor (*Vehicle Re-scheduling Problem*, VRSP).
+Mediul ne ofera un circuit feroviar pe care il putem personaliza, adaugandu-i sine, trenuri, probabilitatea de defectiune, gari, totul pentru a testa agentul in functie de obstacole. Fiecare tren ar trebui sa ia cea mai scurta ruta pentru a ajunge in gara-destinatie, dar pe drum exista o probabilitate (data de noi) ca trenul sa se defecteze si sa ramana un timp asa. Astfel, celelalte trenuri trebuie sa se reorienteze spre alte sine libere, fara sa se blocheze. De asemenea, trenurile nu pot merge din directii opuse pe aceeasi linie.
 
-Problema este dificilă din trei motive:
+Probleme care apar:
 
-- **Deciziile sunt cuplate.** Ruta cea mai scurtă pentru un tren poate bloca alte trenuri. Numărul de combinații de acțiuni crește exponențial cu numărul de trenuri.
-- **Unele greșeli nu se pot repara.** Trenurile nu merg cu spatele. Două trenuri care se întâlnesc față în față pe o linie simplă rămân blocate până la finalul episodului (*deadlock*).
-- **Planul trebuie refăcut repede.** O soluție optimă calculată de la zero după fiecare defecțiune poate dura prea mult.
+- **Deciziile sunt dependente unele de altele.** Ruta unui tren depinde de ruta celorlalte trenuri, si deci cel mai scurt drum pentru un tren poate bloca un altul.
+ 
+- **Deadlock** Daca doua trenuri se intalnesc fata in fata pe aceeasi linie, nu se mai poate face nimic
 
-Flatland a fost creat pentru a studia această problemă cu metode de RL și de cercetări operaționale [1, 2]. O politică învățată este interesantă aici pentru că ia decizia următoare direct din observație, fără să recalculeze tot planul.
+- **Informatiile sunt partiale**Trenurile nu vad toata harta (desi env are aceasta optiune, dar pt o harta complexa si un nr ridicat de trenuri, ar fi prea multa informatie), deci deciziile trebuie luate local si rapid
 
-### 2.2 Flatland ca proces de decizie
 
-Folosim `flatland-rl` 4.3.0. Harta este o grilă în care fiecare celulă conține un tip de șină, iar o celulă poate fi ocupată de un singur tren.
+### 2.2 Decizii
 
-- **Agenți:** fiecare tren are o poziție, o direcție, o viteză, o destinație și un interval de timp în care trebuie să plece și să ajungă.
-- **Acțiuni:** `DO_NOTHING` (0), `MOVE_LEFT` (1), `MOVE_FORWARD` (2), `MOVE_RIGHT` (3), `STOP_MOVING` (4). Șina limitează direcțiile posibile, așa că folosim o mască de acțiuni valide.
-- **Când se decide:** mediul semnalează prin `action_required` momentele în care acțiunea contează: când trenul este gata de plecare sau când este pe hartă și urmează să iasă din celula curentă. Trenurile mai lente stau mai mulți pași într-o celulă, deci iau decizii mai rar.
-- **Observația:** `TreeObsForRailEnv` cu adâncime 2, adică un arbore cu 1 + 4 + 16 = 21 de noduri. Fiecare nod are 12 valori, deci vectorul final are 252 de valori.
-- **Finalul episodului:** toate trenurile au ajuns sau s-a atins numărul maxim de pași, calculat de mediu din lungimea drumurilor și din viteza trenurilor.
+Folosim `flatland-rl` 4.3.0.
 
-**Recompensa este rară.** În versiunea 4.3.0, cu setările implicite, trenul nu primește −1 la fiecare pas. Primește o singură valoare, la sosire sau la finalul episodului:
+- **Agenti:** fiecare tren are o pozitie, o directie, o viteza, o destinatie si un interval de timp in care trebuie sa parcurga traseul
+- **Actiuni:** `DO_NOTHING` (0), `MOVE_LEFT` (1), `MOVE_FORWARD` (2), `MOVE_RIGHT` (3), `STOP_MOVING` (4). Fun fact, mediul e facut astfel incat daca agentul la inceput alege miscari imposibile (ex: sina merge inainte, dar el alege stanga), sa iterpreteze asta ca dorinta de a se misca si deci ia decizia posibila de miscare
+- **Cand se decide:** avem parametrul de `action_required`, care ne transmite atunci cand este necesara o decizie (trenul are unde sa inainteze, sa schimbe directiile etc)
+- **Informatia** `TreeObsForRailEnv` (teoretic mediul are si GlobalObsForRailEnv, dar nu il folosim pentru ca e prea mult)cu adancime n
+- **Finalul episodului:** toate trenurile au ajuns sau s-a atins numarul maxim de pasi
 
-| Situație | Recompensă |
+**Recompensa este sparse.** In versiunea 4.3.0, cu setarile implicite, trenul nu primeste −1 la fiecare pas. Primeste o singura valoare, la sosire sau la finalul episodului:
+
+| Situatie | Reward |
 |---|---|
 | A ajuns la timp | 0 |
-| A ajuns târziu | −(întârzierea, în pași) |
+| A ajuns tarziu | −(întarzierea, în pași) |
 | Nu a plecat deloc | −(durata drumului cel mai scurt) |
-| E pe hartă, dar nu a ajuns | −(întârzierea estimată la destinație) |
+|Nu a ajuns | −(intarzierea la destinatie) |
 
-Agentul află deci foarte târziu dacă o decizie a fost bună. De aici vin două alegeri pe care le verificăm prin ablation: reward shaping și n-step returns.
+Agentul afla foarte tarziu daca o decizie a fost buna. Deci putem verifica reward shaping si n-step returns prin ablation (= se da la o parte fiecare element pe rand, ca sa se compare diferentele)
 
-### 2.3 Niveluri, seed-uri și metrici
+### 2.3 Configurarea noastra
 
-Nivelurile sunt definite în `envs/make_env.py`:
+Se regaseste in `envs/make_env.py`:
 
-| Nivel | Hartă | Trenuri | Rata defecțiunilor | Viteze |
+| Nivel | Harta | Trenuri | Rata defectiunilor | Viteze |
 |---|---|---|---|---|
 | 1 | 25 × 25 | 3 | 0 | 1 |
 | 2 | 30 × 30 | 5 | 1/300 | 1; 0,5 |
 | 3 | 40 × 40 | 8 | 1/200 | 1; 0,5; 0,33 |
 | 4 | 50 × 50 | 10 | 1/100 | 1; 0,5; 0,33; 0,25 |
 
-**[de completat – A: descrierea metricilor și a seed-urilor de test]**
+**[de completat – eva: descrierea metricilor si a seed-urilor de test]**
 
 ## 3. Metode
 
-### 3.1 Observații și recompense
-**[de completat – B]**
+### 3.1 Observatii si recompense
+**[de completat – ale]**
 
-### 3.2 DQN clasic și DQN îmbunătățit
-**[de completat – C]**
+### 3.2 DQN clasic si DQN îmbunatatit
+**[de completat – iulia]**
 
-### 3.3 A2C și PPO
-**[de completat – B]**
+### 3.3 A2C si PPO
+**[de completat – ale]**
 
 ## 4. Experimente
 
 ### 4.1 Reproductibilitate
 
-Fiecare rulare are propriul folder cu trei lucruri: `config.json` (nivel, seed, hiperparametri), `metrics.csv` (o linie pe episod) și log-urile TensorBoard. Antrenarea, validarea și testarea folosesc hărți diferite: seed-urile de antrenare încep de la 1 000 000, cele de validare sunt 500 000–500 029, iar cele de test sunt 10 000–10 199. În log se scrie recompensa brută din mediu, ca rulările cu și fără shaping să poată fi comparate.
+Fiecare rulare are propriul folder cu trei lucruri: `config.json` (nivel, seed, hiperparametri), `metrics.csv` (o linie pe episod) si log-urile TensorBoard. Antrenarea, validarea si testarea folosesc harti diferite (impiedicam overfitting): seed-urile de antrenare incep de la 1 000 000, cele de validare sunt 500 000–500 029, iar cele de test sunt 10 000–10 199. in log se scrie recompensa bruta din mediu, ca rularile cu si fara shaping sa fie compareate corect.
 
-### 4.2 Curriculum
+### 4.2 Pasi
 
-Antrenarea are trei etape: 1 tren (100k pași), 3 trenuri (150k) și 5 trenuri (200k). Fiecare etapă pornește de la modelul celei anterioare. Nivelurile din config încep cu 3 trenuri, așa că prima etapă folosește harta nivelului 1 cu un singur tren. După fiecare etapă, agentul este evaluat fără explorare pe 30 de hărți de validare. Prima etapă este trecută doar cu cel puțin 80% sosiri.
+Antrenarea are trei etape: 1 tren (100k pasi), 3 trenuri (150k) si 5 trenuri (200k).  Nivelurile din config incep cu 3 trenuri, dar am inceput si cu un tren ca sa vedem cum e. Dupa fiecare etapa, agentul este evaluat fara explorare pe 30 de harti de validare. Prima etapa este trecuta doar cu cel putin 80% sosiri.
 
-Pragul este realist: pe aceleași 30 de hărți cu un tren, euristica ajunge la destinație în 100% din cazuri, iar agentul random în 33%.
 
 ### 4.3 Ablation
 
 Pornim de la DQN-ul îmbunătățit și scoatem câte o singură componentă, pe nivelul 2 (5 trenuri), cu trei seed-uri și același buget de pași:
 
-| Variantă | PER | n-step | Reward shaping |
+| Varianta | PER | n-step | Reward shaping |
 |---|---|---|---|
 | `dqn_imbunatatit` | da | 3 | da |
 | `fara_per` | nu (uniform) | 3 | da |
 | `fara_nstep` | da | 1 | da |
 | `fara_shaping` | da | 3 | nu |
 
-Variantele se compară după procentul de sosiri și cel de deadlock, nu după recompensa modificată, care are altă scară când shaping-ul este oprit.
+Variantele se compara dupa procentul de sosiri si cel de deadlock
 
 ## 5. Rezultate
 
-### 5.1 Agenții de referință
+### 5.1 Bottom-level agents 
 
-![Agenții de referință pe cele patru niveluri](figuri/results.png)
+![Agentii de baza cu care vom compara (random si shortest-path heuristic)](figuri/results.png)
 
 | Nivel | Random: sosiri | Random: deadlock | Cel mai scurt drum: sosiri | Cel mai scurt drum: deadlock |
 |---|---|---|---|---|
@@ -109,34 +109,26 @@ Variantele se compară după procentul de sosiri și cel de deadlock, nu după r
 | 3 | 12,5% | 86% | 38,8% | 66% |
 | 4 | 5,4% | 100% | 23,8% | 78% |
 
-*50 de hărți de test pe nivel, din `results.json`. „Deadlock” este procentul de episoade care se termină cu cel puțin un tren blocat.*
+ 
 
-Euristica duce la destinație de 3 până la 5 ori mai multe trenuri decât agentul random, dar scade de la 54,7% la 23,8% pe măsură ce nivelul crește. Limita ei este coordonarea: cu un singur tren ajunge mereu, iar cu trei trenuri aproape jumătate din episoade se termină cu un deadlock. Fiecare tren verifică doar celula următoare, deci nu vede un tren care vine din sens opus pe aceeași linie. Aici ar trebui să câștige un agent RL, pentru că observația arborescentă conține și conflictele de mai departe.
+Euristica duce la mult mai multe trenuri decat agentul random, dar scade de la 54,7% la 23,8% pe masura ce complexitatea mediului creste.Pentru ca tot ce poate face este sa aleaga cel mai scurt drum, nu tine cont de restul trenurilor: cu un singur tren ajunge mereu, iar cu trei trenuri aproape jumatate din episoade se termina cu un deadlock. de aceea avem nevoie de un agent care poate invata.
 
-Pe nivelul 1, euristica are mai multe episoade cu deadlock decât agentul random (48% față de 40%). O explicație posibilă este că trenurile agentului random înaintează mai puțin și se întâlnesc mai rar; nu am verificat-o separat.
 
-| Random, nivel 1 | Cel mai scurt drum, nivel 1 | Cel mai scurt drum, nivel 2 (deadlock) |
-|---|---|---|
-| ![](figuri/random_nivel1.gif) | ![](figuri/shortest_nivel1.gif) | ![](figuri/shortest_nivel2_deadlock.gif) |
+### 5.2 Curbe de invatare
+**[de completat – eu, dupa rularile cu DQN]**
 
-*Primele două GIF-uri folosesc aceeași hartă (seed 500003), aleasă pentru că arată clar diferența; nu este un episod mediu.*
-
-### 5.2 Curbe de învățare
-**[de completat – D, după rulările cu DQN]**
-
-### 5.3 Comparația finală a agenților
-**[de completat – A și D]**
+### 5.3 Comparatia finala a agentilor
+**[de completat – eu si/sau eva]**
 
 ### 5.4 Ablation
-**[de completat – D, după rulările cu DQN]**
+**[de completat – me again, dupa DQN]**
 
 ### 5.5 Nivelul 4
-**[de completat – D, după rulările cu DQN]**
+**[de completat – eu, dupa dqn]**
 
 ## 6. Concluzii
-**[de completat – toți]**
+**[de completat – all?]**
 
 ## Bibliografie
 
-1. S. Mohanty et al., *Flatland-RL: Multi-Agent Reinforcement Learning on Trains*, arXiv:2012.05893, 2020.
-2. F. Laurent et al., *Flatland Competition 2020: MAPF and MARL for Efficient Train Coordination on a Grid World*, PMLR 133, 2021.
+-- site-ul cu flatland din curs si github repo-ul 
