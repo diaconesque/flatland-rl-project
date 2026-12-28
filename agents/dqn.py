@@ -43,26 +43,57 @@ class QNetwork(Model):
         Q[~mask] = -np.inf # exclude actiunile nepermise, astfel incat argmax sa nu le aleaga
         return int(np.argmax(Q))
 
+# dueling dqn, in care reteaua se imparte in doua parti
+# o parte calculeaza valoarea starii V(s), iar cealalta calculeaza avantajul actiunii A(s,a)
+class DuelingQNetwork(Model):
+    def __init__(self, n_actions, hidden=128):
+        super().__init__()
+        self.fc1 = layers.Dense(hidden, activation='relu')
+        self.fc2 = layers.Dense(hidden, activation='relu')
+
+        self.value_fc = layers.Dense(hidden, activation='relu')
+        self.adv_fc = layers.Dense(hidden, activation='relu')
+
+        self.value = layers.Dense(1)                # V(s)
+        self.advantage = layers.Dense(n_actions)    # A(s,a)
+
+    def call(self, x):
+        x = tf.convert_to_tensor(x, dtype=tf.float32)
+        x = self.fc1(x)
+        x = self.fc2(x)
+
+        V = self.value(self.value_fc(x))
+        A = self.advantage(self.adv_fc(x))
+
+        A_mean = tf.reduce_mean(A, axis=1, keepdims=True)
+        # diferenta fata de laborator: nu limitam Q
+        return V + (A - A_mean)
+
+    # actiunea se alege la fel ca la QNetwork
+    q_values = QNetwork.q_values
+    act = QNetwork.act
+
+
+# daca nu merge n-step e vina lui arsenal fc
 class DQNAgent:
     def __init__(self, cfg):
-        # variantele imbunatatite nu sunt scrise inca, deci oprim rularea ca sa nu antrenam din greseala un dqn clasic
-        if cfg["double"] or cfg["dueling"] or cfg["per"] or cfg["n_step"] != 1:
-            raise NotImplementedError("Deocamdata merge doar varianta dqn_clasic")
-
         # folosim hiperparametrii din config
-        self.gamma = cfg["gamma"]
+        self.gamma_n = cfg["gamma"] ** cfg["n_step"]    # starea urmatoare e peste n decizii (n=1 la dqn clasic)
         self.target_update = cfg["target_update"]
+        self.double = cfg["double"]
         self.learn_steps = 0
 
-        self.online = QNetwork(N_ACTIONS, cfg["hidden"])    # reteaua care invata
-        self.target = QNetwork(N_ACTIONS, cfg["hidden"])    # copia inghetata, pentru target
+        network = DuelingQNetwork if cfg["dueling"] else QNetwork
+        self.online = network(N_ACTIONS, cfg["hidden"])     # reteaua care invata
+        self.target = network(N_ACTIONS, cfg["hidden"])     # copia inghetata, pentru target
         
         self.online(np.zeros((1, STATE_DIM), dtype=np.float32))
         self.target(np.zeros((1, STATE_DIM), dtype=np.float32))
         self.update_target()
 
         self.optimizer = optimizers.Adam(cfg["lr"])
-        self.huber = losses.Huber()     # am ales functia de loss Huber pentru ca e mai stabila decat mse
+        self.huber = losses.Huber(reduction="none")     # cate un loss pentru fiecare experienta
+        # am ales functia de loss Huber pentru ca e mai stabila decat mse
 
     # actiunea agentului se alege folosind reteaua online, cu epsilon-greedy ul definit maai sus
     def act(self, obs, mask, eps):
@@ -78,33 +109,50 @@ class DQNAgent:
         # folosim reteaua target pentru a calcula Q(s',a') pentru toate actiunile, apoi alegem cea mai buna dintre actiunile permise de vectorul de masti
         next_Q = self.target(next_states)
         next_Q = tf.where(next_masks, next_Q, -1e9)
-        best_next_Q = tf.reduce_max(next_Q, axis=1)
-        # formula de update Q-learning: Q(s,a) = r + gamma * max_a' Q(s',a') daca nu e stare terminala, altfel doar r
-        return rewards + (1 - dones) * self.gamma * best_next_Q
+        if self.double:
+            # double dqn, in care reteaua online alege actiunea, iar reteaua target o evalueaza
+            next_online = tf.where(next_masks, self.online(next_states), -1e9)
+            next_actions = tf.argmax(next_online, axis=1, output_type=tf.int32)
+            next_index = tf.stack([tf.range(tf.shape(next_actions)[0]), next_actions], axis=1)
+            best_next_Q = tf.gather_nd(next_Q, next_index)
+        else:
+            best_next_Q = tf.reduce_max(next_Q, axis=1)
+        # dqn clasic: y = r + gamma * max_a' Q_target(s',a')
+        # dqn double: y = r + gamma * Q_target(s', argmax_a' Q_online(s',a'))
+        # daca starea e terminala, y = r
+        # la n-step, r e suma recompenselor din n decizii, iar gamma devine gamma^n
+        return rewards + (1 - dones) * self.gamma_n * best_next_Q
 
     # antrenarea retelei online folosind un batch de experiente din replay buffer
     # la acest pas calculam si loss-ul si gradientii pentru reteaua online
     @tf.function
-    def train_step(self, states, next_states, actions, rewards, next_masks, dones):
+    def train_step(self, states, next_states, actions, rewards, next_masks, dones, weights):
         y = self.compute_targets(rewards, next_states, next_masks, dones)
 
         # q_pred e Q(s,a) pentru toate actiunile, iar selected_q e Q(s,a) doar pentru actiunile alese de agent in experienta respectiva
-        with tf.GradientTape() as tape:
+        with tf.GradientTape() as tape: 
             q_pred = self.online(states)
             action_index = tf.stack([tf.range(tf.shape(actions)[0]), actions], axis=1)
             selected_q = tf.gather_nd(q_pred, action_index)
-            loss = self.huber(y, selected_q)
+            td_errors = y - selected_q
+            # fiecare experienta are loss-ul ei, inmultit cu ponderea ei, si abia apoi facem media
+            # la buffer-ul uniform toate ponderile sunt 1
+            loss = tf.reduce_mean(weights * self.huber(y[:, None], selected_q[:, None]))
 
         # gradienti
         grads = tape.gradient(loss, self.online.trainable_variables)
         grads = [tf.clip_by_norm(g, 5.0) for g in grads]
         self.optimizer.apply_gradients(zip(grads, self.online.trainable_variables))
-        return loss
+        return loss, td_errors
 
     # functia de invatare primeste un batch de experiente din replay buffer si apeleaza functia de antrenare
     # la fiecare target_update pasi de invatare, actualizam reteaua target cu greutatile retelei online
-    def learn(self, batch):
-        loss = self.train_step(*[tf.convert_to_tensor(x) for x in batch])
+    # weights sunt ponderile de la per, iar td_errors raman salvate ca sa actualizam prioritatile
+    def learn(self, batch, weights=None):
+        if weights is None:
+            weights = np.ones(len(batch[0]), dtype=np.float32)
+        loss, td_errors = self.train_step(*[tf.convert_to_tensor(x) for x in (*batch, weights)])
+        self.td_errors = td_errors.numpy()
         self.learn_steps += 1
         if self.learn_steps % self.target_update == 0:
             self.update_target()
