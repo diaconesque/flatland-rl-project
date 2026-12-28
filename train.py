@@ -6,7 +6,7 @@ from flatland.envs.step_utils.states import TrainState
 from tensorflow import keras
 
 from agents.dqn import N_ACTIONS, STATE_DIM, DQNAgent
-from agents.replay import ReplayBuffer
+from agents.replay import MultiStepBuffer, PERBuffer, ReplayBuffer
 from envs.make_env import create_flatland_env
 from experiments.common import episode_results
 from experiments.configs import train_env_seed
@@ -32,11 +32,17 @@ def get_epsilon(env_steps, cfg, eps_start):
     progress = min(1.0, env_steps / (EPS_FRACTION * cfg["total_steps"]))
     return eps_start + progress * (cfg["eps_end"] - eps_start)
 
+# beta de la PER creste liniar de la per_beta_start la per_beta_end, pe tot bugetul de pasi
+def get_beta(env_steps, cfg):
+    progress = min(1.0, env_steps / cfg["total_steps"])
+    return cfg["per_beta_start"] + progress * (cfg["per_beta_end"] - cfg["per_beta_start"])
+
 # functia care joaca un episod, salveaza experientele si invata pe parcurs
 def play_episode(env, agent, buffer, cfg, env_steps, eps_start):
     obs, info = env.reset(regenerate_rail=True, regenerate_schedule=True)
     trains = range(env.get_num_agents())
     open_exp = {}       # un tren este reprezentat prin [stare, actiune, recompensa adunata pana acum]
+    n_step_buffer = MultiStepBuffer(buffer, cfg["n_step"], cfg["gamma"])     # nou la fiecare episod
     deadlocked = set()
     total_reward = 0.0
     losses = []
@@ -53,7 +59,8 @@ def play_episode(env, agent, buffer, cfg, env_steps, eps_start):
                 mask = valid_actions(env, t)
                 if t in open_exp:
                     old_state, old_action, reward_sum = open_exp[t]
-                    buffer.store(old_state, state, old_action, reward_sum, mask, False)
+                    # salvam in multistep buffer experienta anterioara, cu recompensa adunata pana acum si done=False
+                    n_step_buffer.store(t, old_state, state, old_action, reward_sum, mask, False) 
                 actions[t] = agent.act(state, mask, eps)
                 open_exp[t] = [state, actions[t], 0.0]
 
@@ -74,13 +81,20 @@ def play_episode(env, agent, buffer, cfg, env_steps, eps_start):
             open_exp[t][2] += shape_reward(env, t, rewards[t], info, cfg["reward"], deadlocked,
                                            was_done[t], prev_deadlocked)
             if over or env.agents[t].state == TrainState.DONE:
+                # daca trenul a ajuns la destinatie sau a intrat in deadlock, salvam experienta finala in buffer
                 old_state, old_action, reward_sum = open_exp.pop(t)
-                buffer.store(old_state, np.zeros(STATE_DIM), old_action, reward_sum,
-                             np.ones(N_ACTIONS, dtype=bool), True)
+                n_step_buffer.store(t, old_state, np.zeros(STATE_DIM), old_action, reward_sum,
+                                    np.ones(N_ACTIONS, dtype=bool), True)
 
         # 4. invatam dintr-un lot ales la intamplare
+        # daca folosim PER, calculam si ponderile pentru fiecare experienta (cat de relevanta este pt invatare)
         if buffer.memory_counter >= LEARN_START and env_steps % LEARN_EVERY == 0:
-            losses.append(agent.learn(buffer.sample(cfg["batch_size"])))
+            if cfg["per"]:
+                *batch, idxs, weights = buffer.sample(cfg["batch_size"], get_beta(env_steps, cfg))
+                losses.append(agent.learn(batch, weights))
+                buffer.update_priorities(idxs, agent.td_errors)
+            else:
+                losses.append(agent.learn(buffer.sample(cfg["batch_size"])))
 
     return env_steps, total_reward, losses
 
@@ -92,7 +106,10 @@ def train(cfg, logger, init_model=None):
     if init_model is not None:
         agent.load(init_model)
         eps_start = EPS_START_CONTINUE
-    buffer = ReplayBuffer(cfg["memory_size"], STATE_DIM, N_ACTIONS, cfg["seed"])
+    if cfg["per"]:
+        buffer = PERBuffer(cfg["memory_size"], cfg["per_alpha"], cfg["seed"])
+    else:
+        buffer = ReplayBuffer(cfg["memory_size"], STATE_DIM, N_ACTIONS, cfg["seed"])
 
     env_steps = 0
     episode = 0
