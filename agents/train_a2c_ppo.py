@@ -62,6 +62,44 @@ ALGO_DEFAULTS = {
     },
 }
 
+BRANCH_STARTS = (12, 72, 132, 192) # L, F, R, B (noduri de adancime 1)
+NO_PATH_VAL = 1.5 # > 1 ca inf sa nu se confunde cu -1 sau cu distante >= 100
+
+def preprocess_obs(obs_vec: np.ndarray) -> np.ndarray:
+    # pt nodurile existente, inf la offset 5 si 6 devine 1.5
+    # pt l, f, r, b inlocuiesc offset 6 cu distanta totala de la tren pana la tinta
+    
+    obs = np.asarray(obs_vec, dtype = np.float32)
+    out = obs.copy()
+
+    # inf (-1.0) -> 1.5 doar pe offset 5 si 6, doar pe noduri existente
+    for node_idx in range(21):
+        base = node_idx * 12
+        if obs[base + 10] >= 0.0:
+            if obs[base + 5] < 0.0:
+                out[base + 5] = NO_PATH_VAL
+            if obs[base + 6] < 0.0:
+                out[base + 6] = NO_PATH_VAL
+
+    # distanta totala de la tren pana la tinta pe L, F, R, B (in offset 6)
+    for base in BRANCH_STARTS:
+        if obs[base + 10] >= 0.0:
+            d0 = float(obs[base + 0])  # dist_own_target_encountered
+            d5 = float(obs[base + 5])  # dist_to_next_branch
+            d6 = float(obs[base + 6])  # dist_min_to_target
+            if d0 >= 0.0:
+                out[base + 6] = 0.5 * d0
+            elif d5 >= 0.0 and d6 >= 0.0:
+                out[base + 6] = 0.5 * (d5 + d6)
+            else:
+                out[base + 6] = NO_PATH_VAL
+
+    fin = [b for b in BRANCH_STARTS if obs[b + 10] >= 0.0 and out[b + 6] < NO_PATH_VAL]
+    if fin:
+        d_min = min(out[b + 6] for b in fin)
+        for b in fin:
+            out[b + 6] = min((out[b + 6] - d_min) * 10.0, NO_PATH_VAL)  # 1.0 = 20 celule in plus
+    return out
 
 def free_old_maps() -> None:
     # goleste cache urile interne din flatland ca sa nu se umple ram ul la rulari lungi
@@ -108,7 +146,8 @@ class EvalAgentWrapper:
 
     def act(self, obs_vec: np.ndarray, action_mask: np.ndarray, eps: float = 0.0) -> int:
         deterministic = eps == 0.0
-        action, _ = self.agent.act(obs_vec, action_mask, deterministic = deterministic)
+        obs_proc = preprocess_obs(obs_vec)
+        action, _ = self.agent.act(obs_proc, action_mask, deterministic = deterministic)
         return int(action)
 
 
@@ -149,7 +188,7 @@ def train(cfg: dict, logger: RunLogger, init_model: str | Path | None = None) ->
 
             for h in handles:
                 if info["action_required"].get(h, False) and not was_done[h]:
-                    obs_vec = normalize_obs(obs[h])
+                    obs_vec = preprocess_obs(normalize_obs(obs[h]))
                     if zero_obs is None:
                         zero_obs = np.zeros_like(obs_vec)
                     mask = valid_actions(env, h)
@@ -188,9 +227,7 @@ def train(cfg: dict, logger: RunLogger, init_model: str | Path | None = None) ->
                 )
                 need_next_action = bool(next_info["action_required"].get(h, False))
                 if done_h or need_next_action:
-                    next_obs_vec = (
-                        zero_obs if done_h else normalize_obs(next_obs[h])
-                    )
+                    next_obs_vec = (zero_obs if done_h else preprocess_obs(normalize_obs(next_obs[h])))
                     agent.buffer.finish_transition(h, next_obs_vec, done = done_h)
 
             if len(agent.buffer) >= agent.cfg.rollout_steps:
