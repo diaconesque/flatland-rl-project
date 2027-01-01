@@ -73,6 +73,16 @@ def normalize_obs(tree_obs, max_depth: int = 2, max_dist: float = 100.0, max_age
         features.extend(_scale_value(v, scale) for v, scale in agent_vals)
     return np.asarray(features, dtype = np.float32)
 
+def sees_other_train(env, handle: int) -> bool:
+    # True daca trenul handle vede alt tren in fata, pe ramurile din observatia lui
+    others = [a for a in env.agents if a.handle != handle and a.state != TrainState.DONE]
+    if not others: # pe o bucla, trenul se poate vedea pe el insusi
+        return False
+    nodes = []
+    _collect_nodes(env.obs_dict.get(handle), depth = 0, max_depth = 2, out = nodes)
+    # sar peste radacina, care are mereu 0 la distante
+    return any(node is not None and np.isfinite(node.dist_other_agent_encountered) for node in nodes[1:])
+
 def valid_actions(env, handle: int) -> np.ndarray:
     # returnez masca booleana a actiunilor posibile pt trenul handle
     # 0: DO_NOTHING, 1:MOVE_LEFT, 2: MOVE_FORWARD, 3: MOVE_RIGHT, 4: STOP_MOVING
@@ -91,9 +101,10 @@ def valid_actions(env, handle: int) -> np.ndarray:
     # tren care nu este inca pe sine 
     if agent.current_configuration is None:
         if ready_state is not None and agent.state == ready_state:
-            mask[0] = True # asteapta
+            can_wait = sees_other_train(env, handle)
+            mask[0] = can_wait # asteapta
             mask[2] = True # intra pe sine
-            mask[4] = True # sta pe loc
+            mask[4] = can_wait # sta pe loc
         else:
             mask[0] = True
         return mask
@@ -124,5 +135,10 @@ def valid_actions(env, handle: int) -> np.ndarray:
     # caz limita: fundatura -> permitem MOVE_FORWARD pentru intoarcere
     if not (mask[1] or mask[2] or mask[3]) and transitions[back_dir]:
         mask[2] = True
+
+    # trenul poate astepta doar daca vede alt tren in fata, altfel invata sa stea pe loc
+    if mask[1:4].any() and not sees_other_train(env, handle):
+        mask[0] = False
+        mask[4] = False
 
     return mask
