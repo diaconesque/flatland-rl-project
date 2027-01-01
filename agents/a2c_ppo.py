@@ -36,6 +36,7 @@ class A2CPPOConfig:
     ppo_epochs: int = 4     
     minibatch_size: int = 64
 
+    reward_scale: float = 0.1
     seed: int = 42     
 
 def build_mlp_network(obs_dim: int, output_dim: int, hidden_sizes: tuple[int, ...], output_gain: float, name: str) -> keras.Model:
@@ -196,7 +197,7 @@ def prepare_rollout_batch(buffer: RolloutBuffer, critic: keras.Model, cfg: A2CPP
         masks_h = np.stack([t.action_mask for t in tr], axis = 0).astype(bool)
         actions_h = np.array([t.action for t in tr], dtype = np.int32)
         old_lp_h = np.array([t.log_prob for t in tr], dtype = np.float32)
-        rewards_h = np.array([t.reward for t in tr], dtype = np.float32)
+        rewards_h = np.array([t.reward * cfg.reward_scale for t in tr], dtype = np.float32)
         dones_h = np.array([t.done for t in tr], dtype = np.float32)
 
         # evaluam V(s) si V(s') o singura data per traiectorie
@@ -225,7 +226,7 @@ def prepare_rollout_batch(buffer: RolloutBuffer, critic: keras.Model, cfg: A2CPP
         "returns": np.concatenate(all_returns, axis = 0).astype(np.float32)
     }
 
-def a2c_update(actor: keras.Model, critic: keras.Model, optimizer: keras.optimizers.Optimizer, batch: dict[str, np.ndarray], cfg: A2CPPOConfig) -> dict[str, float]:
+def a2c_update(actor: keras.Model, critic: keras.Model, actor_optimizer: keras.optimizers.Optimizer, critic_optimizer: keras.optimizers.Optimizer, batch: dict[str, np.ndarray], cfg: A2CPPOConfig) -> dict[str, float]:
     # executa un singur pas de invatare peste tot batch ul din rollout
     obs = tf.convert_to_tensor(batch["obs"], dtype = tf.float32)
     masks = tf.convert_to_tensor(batch["action_masks"], dtype = tf.bool)
@@ -233,9 +234,8 @@ def a2c_update(actor: keras.Model, critic: keras.Model, optimizer: keras.optimiz
     advantages = tf.convert_to_tensor(batch["advantages"], dtype = tf.float32)
     returns = tf.convert_to_tensor(batch["returns"], dtype = tf.float32)
 
-    trainable_vars = actor.trainable_variables + critic.trainable_variables
-
-    with tf.GradientTape() as tape:
+    # actor (politica + bonus de entropie)
+    with tf.GradientTape() as actor_tape:
         logits = actor(obs, training = True)
         _, log_probs, probs = get_action_distribution(logits, masks)
 
@@ -246,27 +246,148 @@ def a2c_update(actor: keras.Model, critic: keras.Model, optimizer: keras.optimiz
 
         actor_loss = -tf.reduce_mean(chosen_log_probs * advantages)
 
-        values = tf.squeeze(critic(obs, training = True), axis = -1)
-        critic_loss = tf.reduce_mean(tf.square(returns - values))
-
-        # pozitiile imvalide se pun explicit pe 0
         safe_log_probs = tf.where(masks, log_probs, tf.zeros_like(log_probs))
         entropy = -tf.reduce_mean(tf.reduce_sum(probs * safe_log_probs, axis = -1))
 
-        total_loss = actor_loss + cfg.value_coef * critic_loss - cfg.entropy_coef * entropy
+        actor_total_loss = actor_loss - cfg.entropy_coef * entropy
 
-    grads = tape.gradient(total_loss, trainable_vars)
-    grads, grad_norm = tf.clip_by_global_norm(grads, cfg.max_grad_norm)
-    optimizer.apply_gradients(zip(grads, trainable_vars))
+    actor_grads = actor_tape.gradient(actor_total_loss, actor.trainable_variables)
+    actor_grads, actor_grad_norm = tf.clip_by_global_norm(actor_grads, cfg.max_grad_norm)
+    actor_optimizer.apply_gradients(zip(actor_grads, actor.trainable_variables))
+
+    # critic (mse fata de tinta returns)
+    with tf.GradientTape() as critic_tape:
+        values = tf.squeeze(critic(obs, training = True), axis = -1)
+        critic_loss = tf.reduce_mean(tf.square(returns - values))
+        critic_total_loss = cfg.value_coef * critic_loss
+
+    critic_grads = critic_tape.gradient(critic_total_loss, critic.trainable_variables)
+    critic_grads, critic_grad_norm = tf.clip_by_global_norm(critic_grads, cfg.max_grad_norm)
+    critic_optimizer.apply_gradients(zip(critic_grads, critic.trainable_variables))
+
+    total_loss = actor_total_loss + critic_total_loss
 
     return {
         "total_loss": float(total_loss.numpy()),
         "actor_loss": float(actor_loss.numpy()),
         "critic_loss": float(critic_loss.numpy()),
         "entropy": float(entropy.numpy()),
-        "grad_norm": float(grad_norm.numpy())
+        "actor_grad_norm": float(actor_grad_norm.numpy()),
+        "critic_grad_norm": float(critic_grad_norm.numpy())
     }
 
+def ppo_update(actor: keras.Model, critic: keras.Model, actor_optimizer: keras.optimizers.Optimizer, critic_optimizer: keras.optimizers.Optimizer, batch: dict[str, np.ndarray], cfg: A2CPPOConfig) -> dict[str, float]:
+    # parcurg datele de "cfg.ppo_epochs" ori in minibatch uri amestecate de "cfg.minibatch_size" cu obiectivul clipat [1-clip_eps; 1+clip_eps]
+    n_samples = len(batch["obs"])
+
+    total_losses, actor_losses, critic_losses = [], [], []
+    entropies, actor_grad_norms, critic_grad_norms, clip_fracs = [], [], [], []
+
+    for _ in range(cfg.ppo_epochs):
+        # amestec indicii la inceputul fiecarei epoci
+        indices = np.random.permutation(n_samples)
+
+        for start in range(0, n_samples, cfg.minibatch_size):
+            mb_idx = indices[start:start+cfg.minibatch_size]
+
+            obs = tf.convert_to_tensor(batch["obs"][mb_idx], dtype = tf.float32)
+            masks = tf.convert_to_tensor(batch["action_masks"][mb_idx], dtype = tf.bool)
+            actions = tf.convert_to_tensor(batch["actions"][mb_idx], dtype = tf.int32)
+            old_log_probs = tf.convert_to_tensor(batch["old_log_probs"][mb_idx], dtype = tf.float32)
+            advantages = tf.convert_to_tensor(batch["advantages"][mb_idx], dtype = tf.float32)
+            returns = tf.convert_to_tensor(batch["returns"][mb_idx], dtype = tf.float32)
+
+            # actor (ppo clipped surrogate + entropie)
+            with tf.GradientTape() as actor_tape:
+                logits = actor(obs, training = True)
+                _, log_probs, probs = get_action_distribution(logits, masks)
+
+                batch_indices = tf.range(tf.shape(actions)[0], dtype = tf.int32)
+                gather_indices = tf.stack([batch_indices, actions], axis = 1)
+                new_log_probs = tf.gather_nd(log_probs, gather_indices)
+
+                ratio = tf.exp(new_log_probs - old_log_probs)
+                unclipped = ratio * advantages
+                clipped = (tf.clip_by_value(ratio, 1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps) * advantages)
+                actor_loss = -tf.reduce_mean(tf.minimum(unclipped, clipped))
+
+                safe_log_probs = tf.where(masks, log_probs, tf.zeros_like(log_probs))
+                entropy = -tf.reduce_mean(tf.reduce_sum(probs * safe_log_probs, axis = -1))
+                
+                actor_total_loss = actor_loss - cfg.entropy_coef * entropy
+
+            actor_grads = actor_tape.gradient(actor_total_loss, actor.trainable_variables)
+            actor_grads, actor_grad_norm = tf.clip_by_global_norm(actor_grads, cfg.max_grad_norm)
+            actor_optimizer.apply_gradients(zip(actor_grads, actor.trainable_variables))
+
+            # critic (mse fata de tinta returns)
+            with tf.GradientTape() as critic_tape:
+                values = tf.squeeze(critic(obs, training = True), axis = -1)
+                critic_loss = tf.reduce_mean(tf.square(returns - values))
+                critic_total_loss = cfg.value_coef * critic_loss
+
+            critic_grads = critic_tape.gradient(critic_total_loss, critic.trainable_variables)
+            critic_grads, critic_grad_norm = tf.clip_by_global_norm(critic_grads, cfg.max_grad_norm)
+            critic_optimizer.apply_gradients(zip(critic_grads, critic.trainable_variables))
+
+            # cat la suta din deciziile din minibatch au fost atinse de clipping
+            clip_frac = tf.reduce_mean(tf.cast(tf.abs(ratio - 1.0) > cfg.clip_eps, tf. float32))
+
+            total_losses.append(float((actor_total_loss + critic_total_loss).numpy()))
+            actor_losses.append(float(actor_loss.numpy()))
+            critic_losses.append(float(critic_loss.numpy()))
+            entropies.append(float(entropy.numpy()))
+            actor_grad_norms.append(float(actor_grad_norm.numpy()))
+            critic_grad_norms.append(float(critic_grad_norm.numpy()))
+            clip_fracs.append(float(clip_frac.numpy()))
+
+    return {
+        "total_loss": float(np.mean(total_losses)),
+        "actor_loss": float(np.mean(actor_losses)),
+        "critic_loss": float(np.mean(critic_losses)),            
+        "entropy": float(np.mean(entropies)),
+        "actor_grad_norm": float(np.mean(actor_grad_norms)),
+        "critic_grad_norm": float(np.mean(critic_grad_norms)),
+        "clip_frac": float(np.mean(clip_fracs))        
+    }
+
+class A2CPPOAgent:
+    # agent unificat a2c/ppo care aduna laolalta configuratia, retelele actor si critic, optimizatorul si rolloutbufer ul
+    def __init__(self, cfg: A2CPPOConfig | None = None) -> None:
+        self.cfg = cfg if cfg is not None else A2CPPOConfig()
+        keras.utils.set_random_seed(self.cfg.seed)
+        
+        self.actor, self.critic = build_actor_critic(self.cfg)
+        self.actor_optimizer = keras.optimizers.Adam(learning_rate = self.cfg.learning_rate)
+        self.critic_optimizer = keras.optimizers.Adam(learning_rate = self.cfg.learning_rate)
+        self.buffer = RolloutBuffer()
+
+    def act(self, obs_vec: np.ndarray, action_mask: np.ndarray, deterministic: bool = False) -> tuple[int, float]:
+        # alege o actiune valida folosind actorul curent si masca din mediu
+        return select_action(self.actor, obs_vec, action_mask, deterministic = deterministic)
+
+    def update(self) -> dict[str, float]:
+        # calculez gae, fac pasul de invatare si golesc buffer ul
+        batch = prepare_rollout_batch(self.buffer, self.critic, self.cfg)
+        update_fn = ppo_update if self.cfg.use_ppo else a2c_update
+        metrics = update_fn(self.actor, self.critic, self.actor_optimizer, self.critic_optimizer, batch, self.cfg)
+
+        self.buffer.clear(clear_pending = False) # pastrez tranzitiile inca deschise ale celorlalte trenuri
+        return metrics
+
+    def save(self, save_dir: str | Path) -> None:
+        # salvez greutatile retelelor intr un folder
+        path = Path(save_dir)
+        path.mkdir(parents = True, exist_ok = True)
+        self.actor.save_weights(str(path / "actor.weights.h5"))
+        self.critic.save_weights(str(path / "critic.weights.h5"))
+
+    def load(self, save_dir: str | Path) -> None:
+        # incarc greutatile salvate anterior in retele
+        path = Path(save_dir)
+        self.actor.load_weights(str(path / "actor.weights.h5"))
+        self.critic.load_weights(str(path / "critic.weights.h5"))
+        
 if __name__ == "__main__":
     # adaug radacina proiectului ca sa mearga importurile
     project_root = str(Path(__file__).resolve().parent.parent)
@@ -298,7 +419,8 @@ if __name__ == "__main__":
     cfg = A2CPPOConfig()
     keras.utils.set_random_seed(cfg.seed)
     actor, critic = build_actor_critic(cfg)
-    optimizer = keras.optimizers.Adam(learning_rate = cfg.learning_rate)
+    actor_optimizer = keras.optimizers.Adam(learning_rate = cfg.learning_rate)
+    critic_optimizer = keras.optimizers.Adam(learning_rate = cfg.learning_rate)
     buffer = RolloutBuffer()
 
     env = create_flatland_env(width = 25, height = 25, trains = 1, stops = 2, malfunction_rate = 0.0, seed = cfg.seed)
@@ -348,7 +470,7 @@ if __name__ == "__main__":
     actor_before = [w.copy() for w in actor.get_weights()]
     critic_before = [w.copy() for w in critic.get_weights()]
 
-    metrics = a2c_update(actor, critic, optimizer, batch, cfg)
+    metrics = a2c_update(actor, critic, actor_optimizer, critic_optimizer, batch, cfg)
     buffer.clear()
 
     actor_changed = any(not np.allclose(w1, w2) for w1, w2 in zip(actor_before, actor.get_weights()))
